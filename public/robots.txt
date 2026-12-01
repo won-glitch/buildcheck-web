@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://buildcheck.kr/sitemap.xml

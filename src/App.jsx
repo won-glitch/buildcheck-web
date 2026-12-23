@@ -27,6 +27,7 @@ import {
   matchUseCategoryFromLedger,
   run14PointReview,
 } from './utils/reviewEngine';
+import { submitConsultation } from './utils/consultation';
 
 const DAILY_SEARCH_LIMIT = 5;
 
@@ -153,6 +154,7 @@ export default function App() {
   const [consultForm, setConsultForm] = useState({ name: '', phone: '', memo: '' });
   const [consultSubmitting, setConsultSubmitting] = useState(false);
   const [consultSuccess, setConsultSuccess] = useState(false);
+  const [consultError, setConsultError] = useState('');
 
   const groupedUseCategories = useMemo(() => {
     return Object.entries(
@@ -204,7 +206,6 @@ export default function App() {
       oncomplete: async (data) => {
         const jibunAddr = data.jibunAddress || data.autoJibunAddress || data.address;
         const displayAddr = data.roadAddress ? `${data.roadAddress} (${jibunAddr})` : jibunAddr;
-        setAddress(displayAddr);
 
         const bcode = data.bcode;
         if (!bcode || bcode.length < 10) {
@@ -242,7 +243,8 @@ export default function App() {
             return;
           }
 
-          setZoning(result.zoning || '제2종일반주거지역');
+          setAddress(displayAddr);
+          setZoning(result.zoning || null);
           setBuildings(result.buildings);
 
           const firstDong = result.buildings[0];
@@ -303,32 +305,29 @@ export default function App() {
   const handleConsultSubmit = async (e) => {
     e.preventDefault();
     setConsultSubmitting(true);
+    setConsultError('');
     try {
       const curLabel = USE_CATEGORIES.find((u) => u.id === currentUseId)?.label || '';
       const tgtLabel = USE_CATEGORIES.find((u) => u.id === targetUseId)?.label || '';
 
-      await fetch('/api/consult', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...consultForm,
-          address,
-          dongNm: selectedBuilding?.dongNm,
-          floorName: selectedFloor?.floorName,
-          currentUseLabel: curLabel,
-          targetUseLabel: tgtLabel,
-          targetArea,
-          summary: {
-            permitType: reviewResult.permitType,
-            pass: reviewResult.counts.pass,
-            caution: reviewResult.counts.caution,
-            fail: reviewResult.counts.fail,
-          },
-        }),
+      await submitConsultation({
+        ...consultForm,
+        address,
+        dongNm: selectedBuilding?.dongNm,
+        floorName: selectedFloor?.floorName,
+        currentUseLabel: curLabel,
+        targetUseLabel: tgtLabel,
+        targetArea,
+        summary: {
+          permitType: reviewResult.permitType,
+          pass: reviewResult.counts.pass,
+          caution: reviewResult.counts.caution,
+          fail: reviewResult.counts.fail,
+        },
       });
       setConsultSuccess(true);
     } catch {
-      alert('접수 중 일시적인 오류가 발생했습니다. 다시 시도해주세요.');
+      setConsultError('접수를 확인할 수 없습니다. 입력 내용은 유지됩니다. 연결 상태를 확인한 후 다시 시도하거나 사무소에 문의해 주세요.');
     } finally {
       setConsultSubmitting(false);
     }
@@ -373,6 +372,7 @@ export default function App() {
             <button
               onClick={() => {
                 setConsultSuccess(false);
+                setConsultError('');
                 setIsConsultOpen(true);
               }}
               className="flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow transition cursor-pointer"
@@ -470,7 +470,7 @@ export default function App() {
             <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 gap-2.5 text-xs">
               <div className="bg-slate-50 p-2.5 rounded-lg">
                 <span className="text-slate-500 block">용도지역</span>
-                <span className="font-semibold text-slate-900 mt-0.5 block">{zoning}</span>
+                <span className="font-semibold text-slate-900 mt-0.5 block">{zoning || '미확인'}</span>
               </div>
               <div className="bg-slate-50 p-2.5 rounded-lg">
                 <span className="text-slate-500 block">연면적 / 층수</span>
@@ -868,6 +868,7 @@ export default function App() {
             <button
               onClick={() => {
                 setConsultSuccess(false);
+                setConsultError('');
                 setIsConsultOpen(true);
               }}
               className="px-5 py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm rounded-xl shrink-0 shadow-lg transition cursor-pointer"
@@ -917,6 +918,11 @@ export default function App() {
                 </div>
 
                 <form onSubmit={handleConsultSubmit} className="space-y-3">
+                  {consultError && (
+                    <p role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-sm text-rose-800">
+                      {consultError}
+                    </p>
+                  )}
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       성함 / 업체명 *

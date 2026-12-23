@@ -549,10 +549,85 @@ export function matchUseCategoryFromLedger(mainPurps = '', etcPurps = '', area =
   return 'retail_small';
 }
 
+// 용도지역의 1차 대조와 필지·층·용도별 지구단위계획 검증을 분리한다.
+const KNOWN_ZONES = new Set([
+  ...USE_CATEGORIES.flatMap((use) => use.allowedZones),
+  '전용공업지역', '보전녹지지역', '생산녹지지역', '자연녹지지역',
+  '보전관리지역', '생산관리지역', '계획관리지역', '농림지역', '자연환경보전지역',
+]);
+const normalizeZone = (zone) => typeof zone === 'string' ? zone.replace(/\s+/g, '') : '';
+
+function reviewLandUse({ zoning, tgtUse, floor, effectiveArea, parcelId, districtPlan }) {
+  const zone = normalizeZone(zoning);
+  const knownZone = KNOWN_ZONES.has(zone);
+  const broadAllowed = knownZone && tgtUse.allowedZones.includes(zone);
+  // 확인된 실제 지침의 검토 범위만 사용한다. 현재 UI/API는 이 자료를 제공하지 않으므로
+  // 일반 주소 조회 및 예시 데이터에서 이 조건을 충족하거나 자동으로 통과하지 않는다.
+  const evidenceValid = districtPlan?.verified === true &&
+    typeof districtPlan.source === 'string' && districtPlan.source.trim() !== '' &&
+    typeof parcelId === 'string' && parcelId !== '' && districtPlan.parcelId === parcelId &&
+    floor?.id != null && districtPlan.floorId === floor.id &&
+    districtPlan.targetUseId === tgtUse.id && districtPlan.effectiveArea === effectiveArea;
+  const isGroundFloor = floor?.flrGbCd !== '10' && Number(floor?.flrNo) === 1;
+  const floorUncertain = floor?.flrNo == null || !Number.isInteger(Number(floor.flrNo)) || Number(floor.flrNo) < 1;
+  const firstFloorRequired = isGroundFloor || floorUncertain;
+  const firstFloorBlocked = evidenceValid && firstFloorRequired &&
+    districtPlan.firstFloorStatus === 'prohibited';
+  const planBlocked = evidenceValid &&
+    (districtPlan.status === 'prohibited' || firstFloorBlocked);
+  const planChecked = evidenceValid && (
+    districtPlan.status === 'not_applicable' ||
+    (districtPlan.status === 'permitted' &&
+      (!firstFloorRequired || districtPlan.firstFloorStatus === 'permitted'))
+  );
+  const action = '토지이용계획확인서 및 최신 지구단위계획 결정도·결정조서에서 필지, 구역·가구번호, 불허용도와 1층 가로활성화·권장용도 조건을 대조하세요.';
+
+  if (planBlocked) {
+    return {
+      status: 'fail', badge: '지구단위계획 제한',
+      summary: firstFloorBlocked ? '해당 층의 1층 용도 조건에 제한이 확인되었습니다.' : '대상 필지 지구단위계획에서 해당 용도의 제한이 확인되었습니다.',
+      detail: `검토 근거: ${districtPlan.source}`, action,
+      pending: false,
+    };
+  }
+  if (!knownZone) {
+    return {
+      status: 'caution', badge: '용도지역 확인 필요',
+      summary: '용도지역 미확인 또는 단일 지역 특정 불가: 입점 여부를 판정할 수 없습니다.',
+      detail: '토지이용계획 자료를 먼저 확인해야 하며, 지구단위계획상 허용 여부도 미확정입니다.',
+      action, pending: true,
+    };
+  }
+  if (!broadAllowed) {
+    return {
+      status: 'fail', badge: '용도지역 제한 검토',
+      summary: `토지 용도지역: [${zoning}] ➔ ${tgtUse.label} 1차 허용 목록 불일치`,
+      detail: '현행 법령·조례의 예외와 대상 필지의 지구단위계획을 추가 대조해야 합니다.',
+      action, pending: !planChecked,
+    };
+  }
+  if (!planChecked) {
+    return {
+      status: 'caution', badge: '지구단위계획 확인 필요',
+      summary: `토지 용도지역: [${zoning}] ➔ ${tgtUse.label} 1차 허용 목록 일치 (입점 미확정)`,
+      detail: '용도지역만으로 입점 가능 여부를 확정할 수 없습니다. 필지별 지구단위계획 및 1층 용도 제한을 확인하기 전에는 판정을 보류합니다.',
+      action, pending: true,
+    };
+  }
+  return {
+    status: 'pass', badge: '용도지역·계획 대조 완료',
+    summary: `용도지역 1차 허용 목록 일치 및 지구단위계획 확인 완료 (${tgtUse.label})`,
+    detail: `검토 근거: ${districtPlan.source}`, action,
+    pending: false,
+  };
+}
+
 export function run14PointReview({
   building,
   floor,
   zoning,
+  parcelId,
+  districtPlan,
   currentUseId,
   targetUseId,
   targetArea,
@@ -593,8 +668,7 @@ export function run14PointReview({
   }
 
   // 2. 용도지역 행위제한 체크
-  const isZoneAllowed = tgtUse.allowedZones.some((z) => zoning.includes(z) || z.includes(zoning));
-  const zoneStatus = isZoneAllowed ? 'pass' : 'fail';
+  const landUseReview = reviewLandUse({ zoning, tgtUse, floor, effectiveArea, parcelId, districtPlan });
 
   // 3. 주차대수 증설 계산
   const beforeParking = Number(targetArea || 0) / curUse.parkingStd;
@@ -676,14 +750,11 @@ export function run14PointReview({
     {
       no: 4,
       title: '용도지역·지구 행위제한 (국토계획법)',
-      status: zoneStatus,
-      badge: isZoneAllowed ? '입점가능' : '용도제한',
-      summary: `토지 용도지역: [${zoning}] ➔ ${tgtUse.label} ${isZoneAllowed ? '허용' : '입점 제한'}`,
-      detail: isZoneAllowed
-        ? `현재 필지의 용도지역(${zoning})에서는 건축법 및 국토계획법상 '${tgtUse.category}' 입점이 허용됩니다.`
-        : `'${zoning}'에서는 '${tgtUse.category}' 용도의 입점이 원칙적으로 제한되거나 엄격한 조건부 허용만 가능합니다.`,
-      action:
-        '지구단위계획구역에 포함된 필지인 경우, 해당 구역의 별도 권장·불허용도 고시를 반드시 추가 확인해야 합니다.',
+      status: landUseReview.status,
+      badge: landUseReview.badge,
+      summary: landUseReview.summary,
+      detail: landUseReview.detail,
+      action: landUseReview.action,
     },
     {
       no: 5,
@@ -841,7 +912,10 @@ export function run14PointReview({
   let overallTitle = '용도변경 진행 양호 (사전검토 통과)';
   if (counts.fail > 0) {
     overallStatus = 'fail';
-    overallTitle = `주요 법적 제한사항 발견 (${counts.fail}건 우선 해결 필요)`;
+    overallTitle = `주요 제한사항 발견 (${counts.fail}건 우선 확인 필요)${landUseReview.pending ? ' · 입점 판정 보류' : ''}`;
+  } else if (landUseReview.pending) {
+    overallStatus = 'caution';
+    overallTitle = '입점 판정 보류 (용도지역·지구단위계획 확인 필요)';
   } else if (counts.caution > 0) {
     overallStatus = 'caution';
     overallTitle = `조건부 용도변경 가능 (${counts.caution}건 중점 확인 필요)`;

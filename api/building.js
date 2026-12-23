@@ -82,6 +82,7 @@ export default async function handler(req, res) {
     if (!url) return null;
     const response = await fetch(url);
     const text = await response.text();
+    if (!response.ok) throw new Error(`API 응답 오류 (${response.status})`);
     try {
       return JSON.parse(text);
     } catch {
@@ -135,7 +136,7 @@ export default async function handler(req, res) {
       ];
     }
 
-    let zoning = '제2종일반주거지역';
+    let zoning = null;
     let zoningList = [];
     if (landRes.status === 'fulfilled' && landRes.value) {
       const field = landRes.value?.landUses?.field;
@@ -144,15 +145,18 @@ export default async function handler(req, res) {
         .map((item) => item.prposAreaDstrcCodeNm || item.lndcgrCodeNm)
         .filter(Boolean);
 
-      const primaryZone = zoningList.find(
+      const primaryZones = [...new Set(zoningList.filter(
         (z) =>
           z.includes('주거지역') ||
           z.includes('상업지역') ||
           z.includes('공업지역') ||
           z.includes('녹지지역') ||
-          z.includes('관리지역')
-      );
-      if (primaryZone) zoning = primaryZone;
+          z.includes('관리지역') ||
+          z.includes('농림지역') ||
+          z.includes('자연환경보전지역')
+      ))];
+      // 복수 용도지역이면 대상 면적의 실제 적용 지역을 확인하기 전 단정하지 않는다.
+      if (primaryZones.length === 1) zoning = primaryZones[0];
     }
 
     const buildings = rawTitles.map((t, idx) => {

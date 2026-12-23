@@ -23,8 +23,16 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:4173';
       }
       if (url.pathname === '/api/building') {
         if (buildingMode === 'error') return route.fulfill({ status: 500, json: { error: '모의 조회 오류' } });
+        const pnu = url.searchParams.get('sigunguCd') + url.searchParams.get('bjdongCd') + '1' +
+          url.searchParams.get('bun').padStart(4,'0') + url.searchParams.get('ji').padStart(4,'0');
+        const status = (buildingMode === 'outside' || buildingMode === 'mismatch') ? 'not_designated' : buildingMode === 'inside' ? 'designated' : 'unknown';
         return route.fulfill({ status: 200, json: {
-          success: true, zoning: null, buildings: [{
+          success: true, pnu, zoning: buildingMode === 'unknown' ? null : '일반상업지역',
+          planDesignation: {
+            parcelId: buildingMode === 'mismatch' ? 'other' : pnu, status,
+            reason: status === 'unknown' ? 'provider_request_failed' : 'complete',
+            source: '브이월드 토지이용계획정보', names: status === 'designated' ? ['지구단위계획구역'] : [],
+          }, buildings: [{
             id: 'test-building', dongNm: '모의 건물', totArea: 200, strct: '철근콘크리트구조', totalParking: 5, isViolation: false, grndFlrCnt: 2, ugrndFlrCnt: 0,
             floors: [{id:'floor-test', floorName:'1층', flrGbCd:'20', flrNo:1, area:200, mainPurps:'제1종근린생활시설', etcPurps:'소매점'}],
           }], rateLimit: {used: 1},
@@ -35,11 +43,11 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:4173';
     await page.addInitScript(() => {
       let searchCount = 0;
       window.daum = { Postcode: function ({ oncomplete }) { this.open = () => oncomplete({
-        jibunAddress: ++searchCount === 1 ? '모의 주소 123-4' : '다른 주소 567-8', bcode: '1111000000',
+        jibunAddress: ['모의 주소 123-4', '다른 주소 567-8', '미지정 주소 432-1', '지정 주소 543-2', '미확인 주소 321-9'][searchCount++] || '기타 주소 111-0', bcode: '1111000000',
       }); } };
     });
     await page.goto(base, { waitUntil: 'domcontentloaded' });
-    await page.getByText('지구단위계획 확인 필요', { exact: true }).waitFor();
+    await page.getByText('지구단위계획구역 지정 여부 미확인', { exact: true }).waitFor();
     await page.getByRole('heading', {name:/입점 판정 보류/}).waitFor();
     assert.equal(await page.getByText('입점가능', {exact:true}).count(), 0);
     console.log('PASS: 예시 화면에 계획 미확인 및 입점 판정 보류 표시');
@@ -55,6 +63,26 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:4173';
     assert.equal(await page.getByText('다른 주소 567-8', {exact:true}).count(), 0);
     await page.getByText('모의 주소 123-4', {exact:true}).waitFor();
     console.log('PASS: 주소 조회 실패 시 이전에 확인한 결과 유지');
+    buildingMode = 'outside';
+    await page.getByRole('button', {name:'주소 검색', exact:true}).click();
+    await page.getByText('지구단위계획 검토 불필요', {exact:true}).waitFor();
+    assert.equal(await page.getByTestId('plan-designation').innerText(), '미지정 (검토 불필요)');
+    assert.equal(await page.getByRole('heading', {name:/입점 판정 보류/}).count(), 0);
+    assert.equal(await page.getByText('지구단위계획 확인 필요', {exact:true}).count(), 0);
+    console.log('PASS: 미지정 필지의 상세 검토 보류 해제 및 검토 불필요 표시');
+    buildingMode = 'inside';
+    await page.getByRole('button', {name:'주소 검색', exact:true}).click();
+    await page.getByText('지구단위계획 확인 필요', {exact:true}).waitFor();
+    assert.equal(await page.getByTestId('plan-designation').innerText(), '지정 (상세 검토 필요)');
+    await page.getByRole('heading', {name:/입점 판정 보류/}).waitFor();
+    console.log('PASS: 지정 필지만 지구단위계획 상세 확인 필요와 판정 보류');
+    buildingMode = 'mismatch';
+    await page.getByRole('button', {name:'주소 검색', exact:true}).click();
+    await page.getByText('지구단위계획구역 지정 여부 미확인', {exact:true}).waitFor();
+    assert.equal(await page.getByTestId('plan-designation').innerText(), '지정 여부 미확인');
+    assert.equal(await page.getByText('지구단위계획 확인 필요', {exact:true}).count(), 0);
+    assert.match(await page.getByRole('link', {name:'토지이음 해당 필지 열람'}).getAttribute('href'), /pnu=1111000000103210009$/);
+    console.log('PASS: 다른 필지의 자료를 배제하고 정확한 PNU의 토지이음 링크 표시');
     await page.getByRole('button', {name:'건축사 상세검토 신청', exact:true}).click();
     const name = page.getByPlaceholder('예: 홍길동 / OO인테리어');
     const phone = page.getByPlaceholder('010-0000-0000');

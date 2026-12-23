@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   Building2,
@@ -114,6 +114,9 @@ const SAMPLE_PRESETS = [
 export default function App() {
   const [address, setAddress] = useState(SAMPLE_PRESETS[0].address);
   const [zoning, setZoning] = useState(SAMPLE_PRESETS[0].zoning);
+  const [parcelId, setParcelId] = useState(null);
+  const [planDesignation, setPlanDesignation] = useState(null);
+  const searchVersion = useRef(0);
   const [buildings, setBuildings] = useState([SAMPLE_PRESETS[0].building]);
   const [selectedDongId, setSelectedDongId] = useState(SAMPLE_PRESETS[0].building.id);
   const [selectedFloorId, setSelectedFloorId] = useState(SAMPLE_PRESETS[0].building.floors[0].id);
@@ -177,6 +180,10 @@ export default function App() {
   );
 
   const handleLoadPreset = (preset) => {
+    searchVersion.current++;
+    setIsLoadingApi(false);
+    setParcelId(null);
+    setPlanDesignation(null);
     setAddress(preset.address);
     setZoning(preset.zoning);
     setBuildings([preset.building]);
@@ -208,18 +215,24 @@ export default function App() {
         const displayAddr = data.roadAddress ? `${data.roadAddress} (${jibunAddr})` : jibunAddr;
 
         const bcode = data.bcode;
-        if (!bcode || bcode.length < 10) {
+        if (!/^\d{10}$/.test(bcode || '')) {
           setApiNotice('법정동코드를 추출할 수 없는 주소입니다.');
           return;
         }
 
         const sigunguCd = bcode.substring(0, 5);
         const bjdongCd = bcode.substring(5, 10);
-        const isMountain = jibunAddr.includes(' 산 ') || jibunAddr.includes(' 산');
+        const isMountain = /\s산\s*\d/.test(jibunAddr || '');
         const platGbCd = isMountain ? '1' : '0';
-        const match = jibunAddr.match(/(\d+)(?:-(\d+))?$/);
-        const bun = match ? match[1] : '1';
-        const ji = match && match[2] ? match[2] : '0';
+        const match = (jibunAddr || '').trim().match(/(?:\s|산)(\d{1,4})(?:-(\d{1,4}))?$/);
+        if (!match) {
+          setApiNotice('지번 본번·부번을 정확히 확인할 수 없습니다. 지번 주소로 다시 검색해 주세요.');
+          return;
+        }
+        const bun = match[1];
+        const ji = match[2] || '0';
+        const requestedPnu = `${bcode}${isMountain ? '2' : '1'}${bun.padStart(4, '0')}${ji.padStart(4, '0')}`;
+        const version = ++searchVersion.current;
 
         setIsLoadingApi(true);
         setApiNotice('');
@@ -229,6 +242,7 @@ export default function App() {
             `/api/building?sigunguCd=${sigunguCd}&bjdongCd=${bjdongCd}&platGbCd=${platGbCd}&bun=${bun}&ji=${ji}`
           );
           const result = await res.json();
+          if (version !== searchVersion.current) return;
 
           if (result.rateLimit) {
             updateDailyUsage(result.rateLimit.used);
@@ -238,6 +252,9 @@ export default function App() {
             throw new Error(result.error || '건축물대장 API 조회에 실패했습니다.');
           }
 
+          if (result.pnu !== requestedPnu) {
+            throw new Error('검색한 지번과 조회 결과가 일치하지 않습니다. 다시 검색해 주세요.');
+          }
           if (!result.buildings || result.buildings.length === 0) {
             setApiNotice('해당 지번에 등록된 건축물대장 표제부 정보가 없습니다.');
             return;
@@ -245,6 +262,8 @@ export default function App() {
 
           setAddress(displayAddr);
           setZoning(result.zoning || null);
+          setParcelId(requestedPnu);
+          setPlanDesignation(result.planDesignation?.parcelId === requestedPnu ? result.planDesignation : null);
           setBuildings(result.buildings);
 
           const firstDong = result.buildings[0];
@@ -259,9 +278,9 @@ export default function App() {
             );
           }
         } catch (err) {
-          setApiNotice(err.message);
+          if (version === searchVersion.current) setApiNotice(err.message);
         } finally {
-          setIsLoadingApi(false);
+          if (version === searchVersion.current) setIsLoadingApi(false);
         }
       },
     }).open();
@@ -282,12 +301,14 @@ export default function App() {
         building: selectedBuilding,
         floor: selectedFloor,
         zoning,
+        parcelId,
+        planDesignation,
         currentUseId,
         targetUseId,
         targetArea,
         options,
       }),
-    [selectedBuilding, selectedFloor, zoning, currentUseId, targetUseId, targetArea, options]
+    [selectedBuilding, selectedFloor, zoning, parcelId, planDesignation, currentUseId, targetUseId, targetArea, options]
   );
 
   const toggleItem = (no) => {
@@ -471,6 +492,32 @@ export default function App() {
               <div className="bg-slate-50 p-2.5 rounded-lg">
                 <span className="text-slate-500 block">용도지역</span>
                 <span className="font-semibold text-slate-900 mt-0.5 block">{zoning || '미확인'}</span>
+              </div>
+              <div className="bg-slate-50 p-2.5 rounded-lg">
+                <span className="text-slate-500 block">지구단위계획구역</span>
+                <span className="font-semibold text-slate-900 mt-0.5 block" data-testid="plan-designation">
+                  {planDesignation?.reason === 'complete' && planDesignation.status === 'not_designated'
+                    ? '미지정 (검토 불필요)'
+                    : planDesignation?.reason === 'complete' && planDesignation.status === 'designated'
+                      ? '지정 (상세 검토 필요)' : '지정 여부 미확인'}
+                </span>
+                {planDesignation?.status === 'unknown' && (
+                  <span className="text-xs text-slate-600 mt-1 block">
+                    {planDesignation.reason === 'missing_api_key' ? '토지이용계획 API 연결 필요'
+                      : planDesignation.reason === 'provider_authentication_failed' ? '토지이용계획 API 인증 확인 필요'
+                      : '토지이용계획 지정 현황 조회 불완전'}
+                  </span>
+                )}
+                {planDesignation?.status === 'designated' && Array.isArray(planDesignation.names) &&
+                  planDesignation.names.length > 0 && (
+                    <span className="text-xs text-slate-600 mt-1 block">{planDesignation.names.join(', ')}</span>
+                  )}
+                {parcelId && (
+                  <a className="text-blue-600 underline mt-1 block" target="_blank" rel="noopener noreferrer"
+                    href={`https://www.eum.go.kr/web/ar/lu/luLandDet.jsp?isNoScr=script&mode=search&pnu=${parcelId}`}>
+                    토지이음 해당 필지 열람
+                  </a>
+                )}
               </div>
               <div className="bg-slate-50 p-2.5 rounded-lg">
                 <span className="text-slate-500 block">연면적 / 층수</span>

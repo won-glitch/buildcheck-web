@@ -1,3 +1,5 @@
+import { collectLandUseEvidence } from '../src/utils/landUseEvidence.js';
+
 const ipUsageStore = new Map();
 
 function getKstDateString() {
@@ -44,7 +46,9 @@ export default async function handler(req, res) {
 
   const { sigunguCd, bjdongCd, platGbCd = '0', bun, ji } = req.query;
 
-  if (!sigunguCd || !bjdongCd || !bun) {
+  if (!/^\d{5}$/.test(sigunguCd || '') || !/^\d{5}$/.test(bjdongCd || '') ||
+    !/^[01]$/.test(platGbCd) || !/^\d{1,4}$/.test(bun || '') ||
+    !/^\d{1,4}$/.test(ji || '0')) {
     return res.status(400).json({
       error: '필수 파라미터(sigunguCd, bjdongCd, bun)가 누락되었습니다.',
     });
@@ -73,14 +77,26 @@ export default async function handler(req, res) {
   const floorUrl = `https://apis.data.go.kr/1613000/BldRgstHubService/getBrFlrOvlInfo?serviceKey=${serviceKey}&sigunguCd=${sigunguCd}&bjdongCd=${bjdongCd}&platGbCd=${platGbCd}&bun=${paddedBun}&ji=${paddedJi}&numOfRows=200&pageNo=1&_type=json`;
 
   const vworldKey = process.env.VWORLD_API_KEY || '';
-  const domain = req.headers.host || 'localhost';
-  const landUseUrl = vworldKey
-    ? `https://api.vworld.kr/ned/data/getLandUseAttr?key=${encodeURIComponent(vworldKey)}&domain=${encodeURIComponent(domain)}&pnu=${pnu}&format=json&numOfRows=50&pageNo=1`
-    : null;
+  const domain = process.env.VWORLD_DOMAIN || req.headers.host || 'localhost';
+  const landUseUrl = (page, size) =>
+    `https://api.vworld.kr/ned/data/getLandUseAttr?key=${encodeURIComponent(vworldKey)}&domain=${encodeURIComponent(domain)}&pnu=${pnu}&format=json&numOfRows=${size}&pageNo=${page}`;
 
-  async function safeFetchJson(url) {
+  async function fetchLandUsePage(page, size, signal) {
+    const response = await fetch(landUseUrl(page, size), { signal });
+    if (!response.ok) {
+      const reason = [401, 403].includes(response.status) ? 'provider_authentication_failed' : 'provider_http_error';
+      throw Object.assign(new Error('토지이용계획 API 오류'), { landUseReason: reason });
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw Object.assign(new Error('토지이용계획 API 응답 확인 불가'), { landUseReason: 'provider_response' });
+    }
+  }
+
+  async function safeFetchJson(url, options) {
     if (!url) return null;
-    const response = await fetch(url);
+    const response = await fetch(url, options);
     const text = await response.text();
     if (!response.ok) throw new Error(`API 응답 오류 (${response.status})`);
     try {
@@ -92,11 +108,15 @@ export default async function handler(req, res) {
   }
 
   try {
+    const landSignal = AbortSignal.timeout(8000);
     const [titleRes, recapRes, floorRes, landRes] = await Promise.allSettled([
       safeFetchJson(titleUrl),
       safeFetchJson(recapUrl),
       safeFetchJson(floorUrl),
-      safeFetchJson(landUseUrl),
+      collectLandUseEvidence({
+        pnu,
+        fetchPage: vworldKey ? (page, size) => fetchLandUsePage(page, size, landSignal) : null,
+      }),
     ]);
 
     let rawTitles = [];
@@ -136,28 +156,12 @@ export default async function handler(req, res) {
       ];
     }
 
-    let zoning = null;
-    let zoningList = [];
-    if (landRes.status === 'fulfilled' && landRes.value) {
-      const field = landRes.value?.landUses?.field;
-      const items = field ? (Array.isArray(field) ? field : [field]) : [];
-      zoningList = items
-        .map((item) => item.prposAreaDstrcCodeNm || item.lndcgrCodeNm)
-        .filter(Boolean);
-
-      const primaryZones = [...new Set(zoningList.filter(
-        (z) =>
-          z.includes('주거지역') ||
-          z.includes('상업지역') ||
-          z.includes('공업지역') ||
-          z.includes('녹지지역') ||
-          z.includes('관리지역') ||
-          z.includes('농림지역') ||
-          z.includes('자연환경보전지역')
-      ))];
-      // 복수 용도지역이면 대상 면적의 실제 적용 지역을 확인하기 전 단정하지 않는다.
-      if (primaryZones.length === 1) zoning = primaryZones[0];
-    }
+    const { zoning, zoningList, planDesignation } = landRes.status === 'fulfilled'
+      ? landRes.value
+      : { zoning: null, zoningList: [], planDesignation: {
+          parcelId: pnu, status: 'unknown', reason: 'provider_request_failed', names: [],
+          source: '브이월드 토지이용계획정보',
+        } };
 
     const buildings = rawTitles.map((t, idx) => {
       const dongName =
@@ -216,7 +220,8 @@ export default async function handler(req, res) {
       success: true,
       pnu,
       zoning,
-      zoningList: [...new Set(zoningList)],
+      zoningList,
+      planDesignation,
       buildings,
       rateLimit: {
         limit: DAILY_LIMIT,

@@ -3,18 +3,22 @@ import assert from 'node:assert/strict';
 import handler from '../api/building.js';
 
 const json = (item) => new Response(JSON.stringify({ response: { body: { items: { item } } } }), { status: 200 });
-const zone = (...names) => new Response(JSON.stringify({ landUses: { field: names.map(prposAreaDstrcCodeNm => ({ prposAreaDstrcCodeNm })) } }), { status: 200 });
+const pnu = '1111000000100010000';
+const zone = (...names) => new Response(JSON.stringify({ landUses: {
+  field: names.map(prposAreaDstrcCodeNm => ({ pnu, prposAreaDstrcCodeNm, cnflcAtNm: '포함' })),
+  totalCount: String(names.length), numOfRows: '50', pageNo: '1', resultCode: null, resultMsg: null,
+} }), { status: 200 });
 const cases = [
-  ['토지 API 키 없음', null, null, false],
-  ['토지 API 오류', () => { throw new Error('mock land outage'); }, null, true],
-  ['토지 API HTTP 500 JSON도 무효', () => new Response('{"landUses":{"field":[{"prposAreaDstrcCodeNm":"일반상업지역"}]}}', { status: 500 }), null, true],
-  ['용도지역 행 없음', () => zone('지구단위계획구역'), null, true],
-  ['단일 용도지역', () => zone('일반상업지역', '지구단위계획구역'), '일반상업지역', true],
-  ['중복 동일 용도지역', () => zone('일반상업지역', '일반상업지역'), '일반상업지역', true],
-  ['복수 용도지역', () => zone('일반상업지역', '제2종일반주거지역'), null, true],
+  ['토지 API 키 없음', null, null, false, 'unknown', 'missing_api_key'],
+  ['토지 API 오류', () => { throw new Error('mock land outage'); }, null, true, 'unknown', 'provider_request_failed'],
+  ['토지 API HTTP 500 JSON도 무효', () => new Response('{"landUses":{"field":[{"prposAreaDstrcCodeNm":"일반상업지역"}]}}', { status: 500 }), null, true, 'unknown', 'provider_http_error'],
+  ['용도지역 행 없음', () => zone('지구단위계획구역'), null, true, 'designated', 'complete'],
+  ['단일 용도지역', () => zone('일반상업지역', '지구단위계획구역'), '일반상업지역', true, 'designated', 'complete'],
+  ['중복 동일 용도지역', () => zone('일반상업지역', '일반상업지역'), '일반상업지역', true, 'not_designated', 'complete'],
+  ['복수 용도지역', () => zone('일반상업지역', '제2종일반주거지역'), null, true, 'not_designated', 'complete'],
 ];
 
-for (const [i, [name, land, expected, key]] of cases.entries()) {
+for (const [i, [name, land, expected, key, planStatus, reason]] of cases.entries()) {
   test(name, async (t) => {
     const priorKey = process.env.DATA_GO_KR_API_KEY;
     const priorLand = process.env.VWORLD_API_KEY;
@@ -44,5 +48,8 @@ for (const [i, [name, land, expected, key]] of cases.entries()) {
     assert.equal(status, 200);
     assert.equal(body.zoning, expected);
     assert.equal(body.buildings.length, 1);
+    assert.equal(body.planDesignation.parcelId, pnu);
+    assert.equal(body.planDesignation.status, planStatus);
+    assert.equal(body.planDesignation.reason, reason);
   });
 }

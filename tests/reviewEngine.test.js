@@ -34,7 +34,7 @@ for (const zoning of [null, undefined, '', ' ', '미확인', '주거지역', '�
 test('1차 허용 목록 일치만으로 입점 가능 판정 금지', () => {
   const { item, review } = getZone();
   assert.equal(item.status, 'caution');
-  assert.equal(item.badge, '지구단위계획 확인 필요');
+  assert.equal(item.badge, '지구단위계획구역 지정 여부 미확인');
   assert.match(item.summary, /미확정/);
   assert.match(review.overallTitle, /판정 보류/);
   assert.doesNotMatch(review.overallTitle, /조건부 용도변경 가능/);
@@ -78,4 +78,42 @@ test('동일 필지·층·용도·면적 및 1층 확인 자료를 모두 갖춘
 test('지구단위계획 비대상이 검증된 경우만 1층 별도 지침 없이 대조 완료', () => {
   assert.equal(getZone({ districtPlan: { ...evidence, status: 'not_applicable', firstFloorStatus: undefined } }).item.status, 'pass');
   assert.equal(getZone({ districtPlan: { ...evidence, verified: false, status: 'not_applicable' } }).item.status, 'caution');
+});
+
+const designation = { parcelId: fixture.parcelId, source: '브이월드 토지이용계획정보', reason: 'complete' };
+test('지구단위계획 미지정 확인 시 추가 검토 불필요, 종합 판정 미보류', () => {
+  const { item, review } = getZone({ planDesignation: { ...designation, status: 'not_designated' } });
+  assert.equal(item.status, 'pass');
+  assert.equal(item.badge, '지구단위계획 검토 불필요');
+  assert.match(item.summary, /미지정/);
+  assert.doesNotMatch(review.overallTitle, /입점 판정 보류|지구단위계획 확인 필요/);
+});
+test('지구단위계획 지정 확인 필지만 상세 확인 필요', () => {
+  const { item, review } = getZone({ planDesignation: { ...designation, status: 'designated' } });
+  assert.equal(item.status, 'caution');
+  assert.equal(item.badge, '지구단위계획 확인 필요');
+  assert.match(review.overallTitle, /입점 판정 보류/);
+});
+test('다른 필지·불완전 조회·자료 출처 누락은 미지정 근거가 아니다', () => {
+  for (const mutation of [{ parcelId: 'other' }, { reason: 'incomplete_response' }, { source: '' }]) {
+    const { item } = getZone({ planDesignation: { ...designation, status: 'not_designated', ...mutation } });
+    assert.equal(item.status, 'caution');
+    assert.equal(item.badge, '지구단위계획구역 지정 여부 미확인');
+  }
+});
+test('미지정이어도 용도지역 제한 및 미확인은 그대로', () => {
+  const outside = { ...designation, status: 'not_designated' };
+  const fail = getZone({ zoning: '제1종전용주거지역', planDesignation: outside });
+  assert.equal(fail.item.status, 'fail');
+  assert.doesNotMatch(fail.review.overallTitle, /판정 보류/);
+  assert.match(fail.item.detail, /미지정/);
+  const unknown = getZone({ zoning: null, planDesignation: outside });
+  assert.equal(unknown.item.status, 'caution');
+  assert.equal(unknown.item.badge, '용도지역 확인 필요');
+  assert.match(unknown.item.detail, /미지정/);
+});
+test('지정된 1층은 세부 자료가 비대상이라고만 주장해도 통과 금지', () => {
+  const { item } = getZone({ planDesignation: { ...designation, status: 'designated' },
+    districtPlan: { ...evidence, status: 'not_applicable' } });
+  assert.equal(item.status, 'caution');
 });
